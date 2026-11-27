@@ -99,17 +99,6 @@ int32 AVillager::GetToday() const
 	return Clock ? Clock->GetDay() : 0;
 }
 
-namespace
-{
-	/** Half a metre along the way from a spot towards a goal: where they're about to be. */
-	FVector VillagerStepToward(const FVector& From, const FVector& Goal)
-	{
-		FVector To = Goal - From;
-		To.Z = 0.f;
-		return To.GetSafeNormal() * FMath::Min(To.Size(), 50.f);
-	}
-}
-
 float AVillager::GroundAt(const FVector& Spot) const
 {
 	// The land itself: floors, roofs and stalls in the way don't count (they walk round those).
@@ -172,24 +161,17 @@ void AVillager::Walk(float DeltaSeconds)
 	}
 	const FVector Goal = Stops[StopIndex];
 	FVector Location = GetActorLocation();
-	// The player close by: they stop rather than walk into them (and after a while, go somewhere else).
-	// (And not through the camera behind them either, where they'd fill the screen.)
-	const APlayerCameraManager* Camera = UGameplayStatics::GetPlayerCameraManager(this, 0);
-	const bool bByCamera = Camera && FVector::Dist2D(Camera->GetCameraLocation(), Location + VillagerStepToward(Location, Goal)) < VillagerPersonalSpace;
-	if (const APawn* Player = UGameplayStatics::GetPlayerPawn(this, 0))
+	// Making for a stop right beside the player (where they'd end up in a ring round them): somewhere else instead.
+	const APawn* Player = UGameplayStatics::GetPlayerPawn(this, 0);
+	if (Player && Stops.Num() > 1 && FVector::Dist2D(Player->GetActorLocation(), Goal) < VillagerPersonalSpace * 1.5f)
 	{
-		if (bByCamera || FVector::Dist2D(Player->GetActorLocation(), Location) < VillagerPersonalSpace)
+		Waiting += DeltaSeconds;
+		if (Waiting > 1.f)
 		{
-			Waiting += DeltaSeconds;
-			if (Waiting > 4.f && Stops.Num() > 1)
-			{
-				Waiting = 0.f;
-				StopIndex = (StopIndex + 1) % Stops.Num();
-			}
-			return;
+			Waiting = 0.f;
+			StopIndex = (StopIndex + 1) % Stops.Num();
 		}
 	}
-	Waiting = 0.f;
 	FVector ToGoal = Goal - Location;
 	ToGoal.Z = 0.f;
 	if (ToGoal.Size() < 15.f)
@@ -197,8 +179,31 @@ void AVillager::Walk(float DeltaSeconds)
 		Idle = bNight ? 1.f : FMath::FRandRange(VillagerLingerMin, VillagerLingerMax);
 		return;
 	}
-	// Something built (or a rock) in the way: step round it if they can, else try somewhere else.
+	// The player and the camera behind them push them aside as they pass: they walk round you, not into you
+	// (or through the camera, where they'd fill the screen); right on top of you, they step back.
 	FVector Heading = ToGoal.GetSafeNormal();
+	const APlayerCameraManager* Camera = UGameplayStatics::GetPlayerCameraManager(this, 0);
+	FVector Away = FVector::ZeroVector;
+	float Closest = TNumericLimits<float>::Max();
+	for (const FVector& Other : {Player ? Player->GetActorLocation() : FVector(1e9f), Camera ? Camera->GetCameraLocation() : FVector(1e9f)})
+	{
+		FVector From = Location - Other;
+		From.Z = 0.f;
+		const float Distance = From.Size();
+		Closest = FMath::Min(Closest, Distance);
+		if (Distance < VillagerPersonalSpace * 1.4f && Distance > 1.f)
+		{
+			Away += From / Distance * (1.f - Distance / (VillagerPersonalSpace * 1.4f));
+		}
+	}
+	if (!Away.IsNearlyZero())
+	{
+		// Past them on whichever side is nearer the way they're going.
+		const FVector Side = FVector::CrossProduct(FVector::UpVector, Away).GetSafeNormal();
+		const FVector Around = FVector::DotProduct(Side, Heading) >= 0.f ? Side : -Side;
+		Heading = Closest < 90.f ? Away.GetSafeNormal() : (Heading + Around * 1.5f + Away * 2.f).GetSafeNormal();
+	}
+	// Something built (or a rock) in the way: step round it if they can, else try somewhere else.
 	if (IsBlocked(Location, Heading))
 	{
 		bool bFound = false;

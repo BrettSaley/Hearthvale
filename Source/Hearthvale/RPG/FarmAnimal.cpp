@@ -5,6 +5,7 @@
 #include "EngineUtils.h"
 #include "HearthvaleCharacter.h"
 #include "Kismet/GameplayStatics.h"
+#include "Camera/PlayerCameraManager.h"
 #include "RPG/AnimalDefinition.h"
 #include "RPG/Building/BuildPiece.h"
 #include "RPG/Building/BuildPieceDefinition.h"
@@ -26,6 +27,8 @@ namespace
 	constexpr float PartnerRange = 700.f;
 	/** Following someone: how close it keeps (cm), how fast it can go (cm/s), and how far behind it gives up. */
 	constexpr float FollowGap = 220.f;
+	/** A wandering animal doesn't step closer to the player than this (cm), beyond its own size. */
+	constexpr float AnimalPersonalSpace = 60.f;
 	constexpr float FollowSpeed = 480.f;
 	constexpr float FollowLost = 3000.f;
 	/** Ground lower than this is the shore: they don't walk into it. */
@@ -194,6 +197,7 @@ void AFarmAnimal::RigLegs()
 	}
 	LegJoints.Reset();
 	LegSides.Reset();
+	LegReach.Reset();
 	if (!Animal)
 	{
 		return;
@@ -214,8 +218,9 @@ void AFarmAnimal::RigLegs()
 		{
 			continue;
 		}
-		// Hung from its top (basic cylinders are 100 cm tall).
-		const FVector Hip = At + FVector(0.f, 0.f, 50.f * Part.Transform.GetScale3D().Z);
+		// Hung from a little above its top, inside the body (basic cylinders are 100 cm tall), so its top stays tucked in as it swings.
+		const float Length = 100.f * Part.Transform.GetScale3D().Z;
+		const FVector Hip = At + FVector(0.f, 0.f, Length * 0.5f + FMath::Min(8.f, Length * 0.15f));
 		USceneComponent* Joint = NewObject<USceneComponent>(this, NAME_None, RF_Transient);
 		Joint->SetupAttachment(Body);
 		Joint->SetRelativeLocation(Hip);
@@ -224,6 +229,8 @@ void AFarmAnimal::RigLegs()
 		Leg->AttachToComponent(Joint, FAttachmentTransformRules::KeepRelativeTransform);
 		Leg->SetRelativeTransform(FTransform(Part.Transform.GetRotation(), At - Hip, Part.Transform.GetScale3D()));
 		LegJoints.Add(Joint);
+		// Long legs swing less (a cow's or sheep's would splay out from the body).
+		LegReach.Add(FMath::Clamp(700.f / FMath::Max(Length, 1.f), 10.f, 30.f));
 		// Front-left with back-right, front-right with back-left.
 		LegSides.Add(FMath::Sign(At.X == 0.f ? 1.f : At.X) * FMath::Sign(At.Y) > 0.f ? 1.f : -1.f);
 	}
@@ -251,13 +258,13 @@ void AFarmAnimal::Animate(float DeltaSeconds, bool bMoving)
 		return;
 	}
 	// Legs swing in a trot as it walks, and settle when it stops.
-	const float Swing = bMoving ? FMath::Sin(Step * 2.f) * 30.f : 0.f;
+	const float Swing = bMoving ? FMath::Sin(Step * 2.f) : 0.f;
 	for (int32 Index = 0; Index < LegJoints.Num(); ++Index)
 	{
 		if (LegJoints[Index])
 		{
 			const float Was = LegJoints[Index]->GetRelativeRotation().Pitch;
-			LegJoints[Index]->SetRelativeRotation(FRotator(FMath::FInterpTo(Was, Swing * LegSides[Index], DeltaSeconds, 20.f), 0.f, 0.f));
+			LegJoints[Index]->SetRelativeRotation(FRotator(FMath::FInterpTo(Was, Swing * LegReach[Index] * LegSides[Index], DeltaSeconds, 20.f), 0.f, 0.f));
 		}
 	}
 	// A happy animal hops for joy now and then, standing about.
@@ -412,7 +419,12 @@ void AFarmAnimal::Wander(float DeltaSeconds)
 		const float Distance = ToTarget.Size();
 		const float Move = Speed * DeltaSeconds;
 		const FVector2D Next = Distance <= Move ? Target : Position + ToTarget / Distance * Move;
-		if (Distance <= Move || UWorldGenerator::GetGroundHeight(Next.X, Next.Y) < ShoreHeight || IsBlocked(Location, Next))
+		// Not into the player, either.
+		const APawn* Player = UGameplayStatics::GetPlayerPawn(this, 0);
+		const APlayerCameraManager* Camera = UGameplayStatics::GetPlayerCameraManager(this, 0);
+		const bool bIntoPlayer = (Player && FVector2D::Distance(FVector2D(Player->GetActorLocation()), Next) < AnimalPersonalSpace + Animal->Radius)
+			|| (Camera && FVector2D::Distance(FVector2D(Camera->GetCameraLocation()), Next) < AnimalPersonalSpace * 2.f + Animal->Radius);
+		if (Distance <= Move || bIntoPlayer || UWorldGenerator::GetGroundHeight(Next.X, Next.Y) < ShoreHeight || IsBlocked(Location, Next))
 		{
 			// There, or something's in the way: stand about (grazing, pecking) a while, then try somewhere else.
 			Idle = FMath::FRandRange(4.f, 12.f);
