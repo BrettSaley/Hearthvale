@@ -195,6 +195,8 @@ private:
 	TArray<TObjectPtr<USceneComponent>> LegJoints;
 
 	TArray<float> LegSides;
+	/** How far (degrees) each leg swings in a trot. */
+	TArray<float> LegReach;
 	void RigLegs();
 	void Animate(float DeltaSeconds, bool bMoving);
 	float GrownScale() const;

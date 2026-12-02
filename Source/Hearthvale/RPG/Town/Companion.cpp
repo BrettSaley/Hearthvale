@@ -23,6 +23,8 @@ namespace
 {
 	/** How close (cm) it keeps to you, when it starts running to catch up, and when it gives up and just turns up beside you. */
 	constexpr float CompanionHeel = 260.f;
+	/** Closer than this (cm) to the player and it steps back. */
+	constexpr float CompanionPersonalSpace = 100.f;
 	constexpr float CompanionCatchUp = 900.f;
 	constexpr float CompanionLost = 5000.f;
 	/** How far (cm) a stray wanders from home. */
@@ -153,7 +155,8 @@ bool ACompanion::MoveTowards(const FVector& Spot, float Speed, float Near, float
 	{
 		return true;
 	}
-	const FVector Move = To.GetSafeNormal() * FMath::Min(To.Size() - Near * 0.5f, Speed * DeltaSeconds);
+	// Up to Near of it, no closer (it used to overshoot to half that, into the player's legs).
+	const FVector Move = To.GetSafeNormal() * FMath::Min(To.Size() - Near, Speed * DeltaSeconds);
 	Location += Move;
 	Location.Z = GroundAt(Location);
 	SetActorLocationAndRotation(Location, FMath::RInterpTo(GetActorRotation(), Move.Rotation(), DeltaSeconds, 8.f));
@@ -196,6 +199,16 @@ void ACompanion::Tick(float DeltaSeconds)
 		LookAround = CompanionLookEvery;
 		Watch(Player);
 	}
+	// Too close (you walked onto it, or it's just turned up): it steps back to a dog's length away.
+	{
+		FVector FromPlayer = GetActorLocation() - Player->GetActorLocation();
+		FromPlayer.Z = 0.f;
+		if (FromPlayer.Size() < CompanionPersonalSpace && !bStaying && Carried.IsEmpty())
+		{
+			MoveTowards(GetActorLocation() + FromPlayer.GetSafeNormal() * 200.f, Definition->Speed, 200.f - CompanionPersonalSpace, DeltaSeconds);
+			return;
+		}
+	}
 	if (bStaying)
 	{
 		return;
@@ -222,10 +235,11 @@ void ACompanion::Tick(float DeltaSeconds)
 		SetActorLocation(FVector(Behind.X, Behind.Y, GroundAt(Behind)));
 		return;
 	}
-	if (Distance > CompanionHeel)
+	// At heel: beside you and a little ahead, where you can see it (not behind you, by the camera).
+	const FVector Heel = Player->GetActorLocation() + Player->GetActorRightVector() * 170.f + Player->GetActorForwardVector() * 60.f;
+	if (FVector::Dist2D(Heel, GetActorLocation()) > 80.f)
 	{
-		MoveTowards(Player->GetActorLocation(), Distance > CompanionCatchUp ? Definition->RunSpeed : Definition->Speed, CompanionHeel * 0.8f,
-			DeltaSeconds);
+		MoveTowards(Heel, Distance > CompanionCatchUp ? Definition->RunSpeed : Definition->Speed, 40.f, DeltaSeconds);
 	}
 }
 
